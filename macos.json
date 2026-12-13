@@ -7,7 +7,14 @@
     "datemark": "{{timestamp}}",
     "install_user": "appveyor",
     "install_password": "appveyor",
-    "appVeyorUrl": "https://ci.appveyor.com"
+    "appVeyorUrl": "https://ci.appveyor.com",
+    "build_agent_version": "8.0.3553",
+    "build_agent_sha256": "a435d0d393d496f4feb008f996a75a4ecf04c6a50d21164164447d0b54f6391e",
+    "homebrew_installer_commit": "f4aa1b1ca5b256954dbde0315455fb259cdfc45a",
+    "build_cpus": "8",
+    "build_memsize": "16384",
+    "cpus": "2",
+    "memsize": "6144"
   },
   "sensitive-variables": [
     "install_password",
@@ -20,8 +27,9 @@
       "type": "shell",
       "inline": [
         "echo 'export PATH=\"$PATH:/usr/local/bin\"' >> $HOME/.bashrc",
-        "echo '{{ user `install_password` }}' | sudo systemsetup -setcomputersleep Never",
-        "echo '{{ user `install_password` }}' | CI=1 command -v brew &> /dev/null || /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install.sh)\"",
+        "echo '{{ user `install_password` }}' | sudo -S sh -c 'echo \"{{ user `install_user` }} ALL=(ALL) NOPASSWD: ALL\" > /etc/sudoers.d/{{ user `install_user` }} && chmod 440 /etc/sudoers.d/{{ user `install_user` }} && visudo -cf /etc/sudoers.d/{{ user `install_user` }}'",
+        "sudo systemsetup -setcomputersleep Never",
+        "command -v /usr/local/bin/brew >/dev/null || NONINTERACTIVE=1 /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/{{ user `homebrew_installer_commit` }}/install.sh)\"",
         "/usr/local/bin/brew install --cask powershell",
         "/usr/local/bin/brew install coreutils zlib p7zip"
       ]
@@ -32,8 +40,15 @@
         "HOMEBREW_BUILD_AGENT_MODE={{ user `build_agent_mode` }}"
       ],
       "inline": [
-        "brew install appveyor/brew/appveyor-build-agent",
-        "brew services restart appveyor/brew/appveyor-build-agent"
+        "set -e",
+        "brew tap appveyor/brew",
+        "brew tap-new --no-git appveyor/image",
+        "F=$(brew --repository appveyor/image)/Formula/appveyor-build-agent.rb",
+        "sed -E -e 's|^(  url \").*(\")$|\\1https://appveyordownloads.blob.core.windows.net/appveyor/{{ user `build_agent_version` }}/appveyor-build-agent-{{ user `build_agent_version` }}-macos-x64.tar.gz\\2|' -e 's|^(  version \").*(\")$|\\1{{ user `build_agent_version` }}\\2|' -e 's|^(  sha256 \").*(\")$|\\1{{ user `build_agent_sha256` }}\\2|' \"$(brew --repository appveyor/brew)/Formula/appveyor-build-agent.rb\" > \"$F\"",
+        "grep -E '^  (url|version|sha256) ' \"$F\"",
+        "brew install appveyor/image/appveyor-build-agent",
+        "brew services restart appveyor/image/appveyor-build-agent",
+        "grep '\"Mode\"' /usr/local/opt/appveyor-build-agent/appsettings.json"
       ]
     },
     {
@@ -97,7 +112,69 @@
       "ssh_timeout": "120s",
       "shutdown_command": "sudo -S shutdown -h now",
       "vm_name": "packer-{{user `macos_version`}}-{{user `datemark`}}",
-      "skip_compaction": "false"
+      "skip_compaction": "false",
+      "prlctl": [
+        [
+          "set",
+          "{{.Name}}",
+          "--cpus",
+          "{{ user `build_cpus` }}"
+        ],
+        [
+          "set",
+          "{{.Name}}",
+          "--memsize",
+          "{{ user `build_memsize` }}"
+        ],
+        [
+          "set",
+          "{{.Name}}",
+          "--isolate-vm",
+          "off"
+        ]
+      ],
+      "prlctl_post": [
+        [
+          "set",
+          "{{.Name}}",
+          "--cpus",
+          "{{ user `cpus` }}"
+        ],
+        [
+          "set",
+          "{{.Name}}",
+          "--memsize",
+          "{{ user `memsize` }}"
+        ],
+        [
+          "set",
+          "{{.Name}}",
+          "--isolate-vm",
+          "off",
+          "--sh-app-guest-to-host",
+          "off",
+          "--sh-app-host-to-guest",
+          "off",
+          "--shared-clipboard",
+          "off",
+          "--smart-mount",
+          "off",
+          "--shared-cloud",
+          "off",
+          "--shared-profile",
+          "off",
+          "--shf-host-defined",
+          "off",
+          "--auto-share-camera",
+          "off",
+          "--auto-share-bluetooth",
+          "off",
+          "--auto-share-smart-card",
+          "off",
+          "--auto-share-gamepad",
+          "off"
+        ]
+      ]
     },
     {
       "type": "vmware-vmx",
