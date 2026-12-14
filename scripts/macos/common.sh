@@ -737,10 +737,10 @@ function install_xcode() {
         XCODE_VERSIONS=( "13.4.1" "14.3" "15.2" )
     fi
 
-    # sequoia and later: Xcode 16.4 and the latest Xcode 26 (the last Xcode that runs on Intel Macs).
-    # Xcode 26 is resolved when the image is built; the last one in the list is selected.
+    # sequoia and later: Xcode 16.4 and 26.3, the last Xcode for macOS 15 and Intel Macs
+    # (26.4 and later need macOS 26.2 and ship Apple-silicon-only tools). The last one is selected.
     if [ "$OSX_MAJOR_VER" -ge 15 ]; then
-        XCODE_VERSIONS=( "16.4" )
+        XCODE_VERSIONS=( "16.4" "26.3" )
     fi
 
     # xcode-install
@@ -751,14 +751,6 @@ function install_xcode() {
             brew_install xcodesorg/made/xcodes
         else
             gem install xcode-install
-        fi
-
-        if [ "$OSX_MAJOR_VER" -ge 15 ]; then
-            local XCODE_26
-            XCODE_26=$(xcodes list | grep -E '^26\.[0-9.]+ \(' | grep -viE 'beta|release candidate|\bRC\b' | tail -1 | cut -d' ' -f1)
-            [ -n "${XCODE_26}" ] || { echo "[ERROR] Cannot find a released Xcode 26." 1>&2; return 10; }
-            XCODE_VERSIONS+=( "${XCODE_26}" )
-            echo "[INFO] Xcode versions to install: ${XCODE_VERSIONS[*]}"
         fi
 
         for XCODE_VERSION in "${XCODE_VERSIONS[@]}"; do
@@ -778,7 +770,7 @@ function install_xcode() {
             # Xcode 26 must be the Intel-capable (universal) build
             local XCODE_APP
             XCODE_APP=$(xcode-select -p | sed 's|/Contents/Developer$||')
-            lipo -archs "${XCODE_APP}/Contents/MacOS/Xcode" | grep -q x86_64 ||
+            lipo -archs "${XCODE_APP}/Contents/Developer/usr/bin/xcodebuild" | grep x86_64 >/dev/null ||
                 { echo "[ERROR] ${XCODE_APP} does not run on Intel." 1>&2; return 10; }
             # runtimes matching the selected (latest) Xcode, then iOS 18 for Xcode 16.4
             local PLATFORM
