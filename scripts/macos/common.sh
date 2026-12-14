@@ -308,7 +308,8 @@ function install_rubies() {
     # sequoia and later: latest patch of each supported Ruby, built against openssl@3
     if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
         OPENSSL_DIR=/usr/local/opt/openssl@3
-        rvm get stable
+        # stable (1.29.12, 2021) knows no Ruby past 3.0 and wants the disabled openssl@1.1
+        rvm get master
         RUBY_VERSIONS=( "ruby-3.1" "ruby-3.2" "ruby-3.3" "ruby-3.4" )
         OPTIONAL_RUBY_VERSIONS=( "ruby-4.0" )
         DEFAULT_RUBY="ruby-3.4"
