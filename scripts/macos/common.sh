@@ -214,9 +214,10 @@ password-stores =" > .subversion/config ||
 
 function install_gpg() {
     echo "[INFO] Running install_gpg..."
-    brew_install gnupg gnupg2
+    # gnupg2 was an alias of gnupg and is gone from Homebrew; keep a gpg2 link for scripts that call it
+    brew_install gnupg
     if command -v gpg; then
-        ln -s "$(command -v gpg)" "$(command -v gpg)2"
+        ln -sf "$(command -v gpg)" "$(command -v gpg)2"
     fi
 
     log_version gpg --version

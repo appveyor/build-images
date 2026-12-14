@@ -30,7 +30,13 @@
         "echo '{{ user `install_password` }}' | sudo -S sh -c 'echo \"{{ user `install_user` }} ALL=(ALL) NOPASSWD: ALL\" > /etc/sudoers.d/{{ user `install_user` }} && chmod 440 /etc/sudoers.d/{{ user `install_user` }} && visudo -cf /etc/sudoers.d/{{ user `install_user` }}'",
         "sudo systemsetup -setcomputersleep Never",
         "command -v /usr/local/bin/brew >/dev/null || NONINTERACTIVE=1 /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/{{ user `homebrew_installer_commit` }}/install.sh)\"",
-        "/usr/local/bin/brew install --cask powershell",
+        "PS_URL=$(curl -fsSL https://api.github.com/repos/PowerShell/PowerShell/releases/latest | grep -oE 'https://[^\"]+/powershell-[0-9.]+-osx-x64\\.pkg' | head -1)",
+        "echo \"PowerShell package: $PS_URL\"",
+        "curl -fsSLo /tmp/powershell.pkg \"$PS_URL\"",
+        "pkgutil --check-signature /tmp/powershell.pkg | grep -q 'Developer ID Installer: Microsoft Corporation (UBF8T346G9)'",
+        "sudo installer -pkg /tmp/powershell.pkg -target /",
+        "rm -f /tmp/powershell.pkg",
+        "/usr/local/bin/pwsh --version",
         "/usr/local/bin/brew install coreutils zlib p7zip"
       ]
     },
