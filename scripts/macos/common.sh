@@ -414,7 +414,7 @@ function install_rbenv_and_rubies() {
 function install_gcc() {
     declare GCC_VERSIONS=( "gcc@10" "gcc@11" "gcc@12" )
     if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
-        GCC_VERSIONS=( "gcc@13" "gcc@14" "gcc" )
+        GCC_VERSIONS=( "gcc" )  # each version compiles from source on Intel: about an hour apiece
     fi
     brew_install "${GCC_VERSIONS[@]}"
 }
