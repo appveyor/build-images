@@ -91,7 +91,9 @@
         "FASTLANE_DONT_STORE_PASSWORD=1",
         "INSTALL_PASSWORD={{user `install_password`}}"
       ],
-      "execute_command": "{{.Vars}} sudo -S -E bash -ex '{{.Path}}'",
+      "use_env_var_file": true,
+      "env_var_format": "export %s='%s'\n",
+      "execute_command": ". '{{.EnvVarFile}}' && sudo -S -E bash -ex '{{.Path}}'",
       "scripts": [
         "scripts/macos/basicconfig.sh"
       ]
