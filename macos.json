@@ -27,6 +27,7 @@
       "type": "shell",
       "inline": [
         "echo 'export PATH=\"$PATH:/usr/local/bin\"' >> $HOME/.bashrc",
+        "echo 'export PATH=\"/usr/local/bin:/usr/local/sbin:$PATH\"' >> $HOME/.zshenv",
         "echo '{{ user `install_password` }}' | sudo -S sh -c 'echo \"{{ user `install_user` }} ALL=(ALL) NOPASSWD: ALL\" > /etc/sudoers.d/{{ user `install_user` }} && chmod 440 /etc/sudoers.d/{{ user `install_user` }} && visudo -cf /etc/sudoers.d/{{ user `install_user` }}'",
         "sudo systemsetup -setcomputersleep Never",
         "command -v /usr/local/bin/brew >/dev/null || NONINTERACTIVE=1 /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/{{ user `homebrew_installer_commit` }}/install.sh)\"",
@@ -47,6 +48,7 @@
       ],
       "inline": [
         "set -e",
+        "export PATH=\"/usr/local/bin:/usr/local/sbin:$PATH\"",
         "brew tap appveyor/brew",
         "brew tap-new --no-git appveyor/image",
         "F=$(brew --repository appveyor/image)/Formula/appveyor-build-agent.rb",
