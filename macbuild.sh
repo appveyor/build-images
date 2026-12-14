@@ -26,14 +26,21 @@ function build_vm() {
 
     [ -f "${PACKER_CONFIG}" ] || { echo "File '${PACKER_CONFIG}' does not exist. Aborting"; return; }
 
+    # the session is a secret: pass it in a private var file, never on the command line (anyone can read that with ps)
+    SESSION_VARS=$(mktemp -t packer-session) || return 1
+    trap 'rm -f "${SESSION_VARS}"' EXIT
+    chmod 600 "${SESSION_VARS}"
+    FASTLANE_SESSION="${FASTLANE_SESSION}" /usr/bin/python3 -c \
+        'import json, os, sys; json.dump({"fastlaneSession": os.environ["FASTLANE_SESSION"]}, open(sys.argv[1], "w"))' \
+        "${SESSION_VARS}" || { echo "Cannot write ${SESSION_VARS}. Aborting"; return 1; }
+
     export PACKER_LOG_PATH="${PACKER_LOGS}/${MACOS_VER}-${DATEMARK}.log"
-    PACKER_LOG=1 packer build --only=${PACKER_BUILDER} "-var-file=${PACKER_CONFIG}" \
+    PACKER_LOG=1 packer build --only=${PACKER_BUILDER} "-var-file=${PACKER_CONFIG}" "-var-file=${SESSION_VARS}" \
         -var "macos_version=${MACOS_VER}" \
         -var "datemark=${DATEMARK}" \
         -var "images_directory=${IMAGES_DIR}" \
         -var "output_directory=${OUT_DIR}" \
         -var "build_agent_mode=${BUILD_AGENT_MODE}" \
-        -var "fastlaneSession=${FASTLANE_SESSION}" \
         macos.json
 
     if [[ "${PACKER_BUILDER}" = "parallels-pvm" ]]; then

@@ -182,7 +182,13 @@ function install_curl() {
 function install_vcs() {
     echo "[INFO] Running install_vcs..."
 
-    brew_install mercurial subversion git git-lfs
+    if [ "$(macos_major)" -ge 15 ]; then
+        # Homebrew has no Intel bottles any more: its git-lfs builds LLVM, Rust, Ruby and Go from source (hours)
+        brew_install mercurial subversion git
+        install_git_lfs || return $?
+    else
+        brew_install mercurial subversion git git-lfs
+    fi
     if check_user; then
         su -l ${USER_NAME} -c "
             USER_NAME=${USER_NAME}
@@ -192,6 +198,39 @@ function install_vcs() {
     else
         echo "[WARNING] User '${USER_NAME-}' not found. Skipping configure_svn"
     fi
+}
+
+function install_git_lfs() {
+    echo "[INFO] Running install_git_lfs..."
+    # official release: notarized by GitHub, checked against the release's sha256sums
+    local GITHUB_TEAM_ID="VEKTX9H2N7"
+    local TAG VER ZIP DIR
+    TAG=$(curl -fsSL https://api.github.com/repos/git-lfs/git-lfs/releases/latest | jq -r .tag_name) || return 1
+    [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "[ERROR] Unexpected git-lfs tag '$TAG'"; return 1; }
+    VER=${TAG#v}
+    ZIP="git-lfs-darwin-amd64-${TAG}.zip"
+    DIR=$(mktemp -d)
+    curl -fsSL -o "${DIR}/${ZIP}" "https://github.com/git-lfs/git-lfs/releases/download/${TAG}/${ZIP}" &&
+        curl -fsSL -o "${DIR}/sha256sums.asc" "https://github.com/git-lfs/git-lfs/releases/download/${TAG}/sha256sums.asc" ||
+        return 1
+    local EXPECTED ACTUAL
+    EXPECTED=$(awk -v f="*${ZIP}" '$2 == f || $2 == substr(f, 2) { print $1 }' "${DIR}/sha256sums.asc")
+    ACTUAL=$(shasum -a 256 "${DIR}/${ZIP}" | cut -d' ' -f1)
+    if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+        echo "[ERROR] ${ZIP}: sha256 '${ACTUAL}' does not match the release's '${EXPECTED}'"
+        return 1
+    fi
+    ditto -x -k "${DIR}/${ZIP}" "${DIR}/x" || return 1
+    local BIN="${DIR}/x/git-lfs-${VER}/git-lfs"
+    codesign --verify --strict "$BIN" &&
+        codesign -dv "$BIN" 2>&1 | grep -x "TeamIdentifier=${GITHUB_TEAM_ID}" >/dev/null ||
+        { echo "[ERROR] ${BIN} is not signed by GitHub (${GITHUB_TEAM_ID})"; return 1; }
+    install -m 755 "$BIN" /usr/local/bin/git-lfs &&
+        mkdir -p /usr/local/share/man/man1 /usr/local/share/man/man5 /usr/local/share/man/man7 &&
+        find "${DIR}/x/git-lfs-${VER}/man" -name '*.[157]' -exec sh -c 'for f; do cp "$f" "/usr/local/share/man/man${f##*.}/"; done' sh {} + ||
+        return 1
+    rm -rf "$DIR"
+    /usr/local/bin/git-lfs version
 }
 
 function configure_svn() {
