@@ -737,8 +737,8 @@ function install_xcode() {
         XCODE_VERSIONS=( "13.4.1" "14.3" "15.2" )
     fi
 
-    # sequoia and later: Xcode 16.4 and 26.3, the last Xcode for macOS 15 and Intel Macs
-    # (26.4 and later need macOS 26.2 and ship Apple-silicon-only tools). The last one is selected.
+    # sequoia and later: Xcode 16.4 and 26.3, the last Xcode for macOS 15 (26.4 and later need macOS 26.2).
+    # The last one is selected.
     if [ "$OSX_MAJOR_VER" -ge 15 ]; then
         XCODE_VERSIONS=( "16.4" "26.3" )
     fi
@@ -751,6 +751,26 @@ function install_xcode() {
             brew_install xcodesorg/made/xcodes
         else
             gem install xcode-install
+        fi
+
+        if [ "$OSX_MAJOR_VER" -ge 15 ]; then
+            # Apple ships Xcode 26 as a Universal and an Apple-silicon-only xip. `xcodes install` takes the
+            # first entry of a version in its cache, the Apple silicon one, whose xcodebuild fails on Intel
+            # with "Bad CPU type" (XcodesOrg/xcodes#456). Drop those entries so it downloads the Universal xip.
+            xcodes update >/dev/null || { echo "[ERROR] Cannot update the list of Xcodes." 1>&2; return 10; }
+            local XCODES_CACHE="${HOME}/Library/Application Support/com.robotsandpencils.xcodes/available-xcodes.json"
+            [ -s "$XCODES_CACHE" ] ||
+                XCODES_CACHE=$(find "${HOME}/Library/Application Support" -name available-xcodes.json -print -quit 2>/dev/null)
+            [ -s "$XCODES_CACHE" ] || { echo "[ERROR] Cannot find the xcodes cache." 1>&2; return 10; }
+            jq 'walk(if type == "array" then map(select((type == "object" and (tojson | test("Apple_silicon\\.xip"))) | not)) else . end)' \
+                "$XCODES_CACHE" > "${XCODES_CACHE}.tmp" && mv "${XCODES_CACHE}.tmp" "$XCODES_CACHE" ||
+                { echo "[ERROR] Cannot filter the xcodes cache." 1>&2; return 10; }
+            local V
+            for V in "${XCODE_VERSIONS[@]}"; do
+                if [[ "$V" == 26.* ]] && ! grep "Xcode_${V}_Universal.xip" "$XCODES_CACHE" >/dev/null; then
+                    echo "[ERROR] No Universal download of Xcode ${V} in the xcodes cache." 1>&2; return 10
+                fi
+            done
         fi
 
         for XCODE_VERSION in "${XCODE_VERSIONS[@]}"; do
