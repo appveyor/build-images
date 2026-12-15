@@ -179,12 +179,39 @@ function install_curl() {
     fi
 }
 
+# Homebrew builds git from source on Intel and downloads it only from mirrors.edge.kernel.org.
+# When that mirror fails (Dec 15 2026: its whole git folder was 404), put the same files from
+# cdn.kernel.org into Homebrew's download cache under the names brew looks for
+# (downloads/<sha256 of the URL>--<file name>). brew still checks each file against the formula's sha256.
+function prefetch_git_sources() {
+    check_user || { echo "[ERROR] User '${USER_NAME-}' not found." 1>&2; return 10; }
+    local VER CACHE F URL DEST
+    VER=$(su -l "${USER_NAME}" -c "$BREW_CMD info --json=v2 git" |
+        /usr/bin/python3 -I -c 'import json, sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])')
+    [[ "${VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+        { echo "[ERROR] Cannot get the git version from Homebrew." 1>&2; return 10; }
+    CACHE=$(su -l "${USER_NAME}" -c "$BREW_CMD --cache")
+    [ -n "${CACHE}" ] && su -l "${USER_NAME}" -c "mkdir -p '${CACHE}/downloads'" ||
+        { echo "[ERROR] Cannot find the Homebrew cache folder." 1>&2; return 10; }
+    for F in "git-${VER}.tar.xz" "git-htmldocs-${VER}.tar.xz" "git-manpages-${VER}.tar.xz"; do
+        URL="https://mirrors.edge.kernel.org/pub/software/scm/git/${F}"
+        DEST="${CACHE}/downloads/$(printf '%s' "${URL}" | shasum -a 256 | cut -c1-64)--${F}"
+        echo "[INFO] Fetching ${F} from cdn.kernel.org into the Homebrew cache."
+        su -l "${USER_NAME}" -c "curl -fsSL --retry 3 -o '${DEST}.tmp' 'https://cdn.kernel.org/pub/software/scm/git/${F}' && mv -f '${DEST}.tmp' '${DEST}'" ||
+            { echo "[ERROR] Cannot download ${F} from cdn.kernel.org." 1>&2; return 10; }
+    done
+}
+
 function install_vcs() {
     echo "[INFO] Running install_vcs..."
 
     if [ "$(macos_major)" -ge 15 ]; then
         # Homebrew has no Intel bottles any more: its git-lfs builds LLVM, Rust, Ruby and Go from source (hours)
-        brew_install mercurial subversion git
+        brew_install mercurial subversion || return $?
+        if ! brew_install git; then
+            echo "[WARNING] Homebrew cannot install git; retrying with its sources from cdn.kernel.org." 1>&2
+            prefetch_git_sources && brew_install git || return $?
+        fi
         install_git_lfs || return $?
     else
         brew_install mercurial subversion git git-lfs
