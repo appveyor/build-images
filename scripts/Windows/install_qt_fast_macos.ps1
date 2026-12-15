@@ -9,8 +9,7 @@ $component_groups = @(
         version    = "6.6.1"
         components = @(
             "clang_64",
-            "debug_info",
-            "debug_info.clang_64",
+            # no debug_info for 6.6.1 in the feed any more
             "addons.qt3d",
             "addons.qt3d.clang_64",
             "addons.qtcharts",
@@ -205,7 +204,7 @@ if (-not $env:INSTALL_LATEST_ONLY) {
 $component_groups += @(
     @{
         components = @(
-            "qt.tools.ifw.45",
+            "qt.tools.ifw.47",  # 4.5 is gone from the feed
             "qt.license.thirdparty"
         )
     }
@@ -215,7 +214,8 @@ $component_groups += @(
 foreach ($componentGroup in $component_groups) {
     if ($componentGroup.version) {
         foreach ($component in $componentGroup.components) {
-            Install-QtComponent -Version $componentGroup.version -Name $component -Path $installDir
+            # docs and examples are in the _src_doc_examples feed, which is not fetched
+            Install-QtComponent -Version $componentGroup.version -Name $component -Path $installDir -excludeDocs -excludeExamples
         }
         ConfigureQtVersion $installDir $componentGroup.version
     }
