@@ -470,6 +470,12 @@ function install_cmake() {
     cd -- "${DIR_NAME}" ||
         { echo "[ERROR] Cannot change directory to ${DIR_NAME}." 1>&2; popd; return 20; }
     [ -d "/Applications/CMake.app" ] && rm -rf "/Applications/CMake.app" || true
+    # Intel has no Homebrew bottles: formulae built from source pull in Homebrew's cmake, whose links in
+    # /usr/local/bin make 'cmake-gui --install' fail with "File exists". Keep it installed, unlinked.
+    if [[ "$(readlink /usr/local/bin/cmake 2>/dev/null)" == *"/Cellar/cmake/"* ]]; then
+        run_brew unlink cmake ||
+            { echo "[ERROR] Cannot unlink Homebrew's cmake." 1>&2; popd; return 30; }
+    fi
     cp -R CMake.app /Applications/ &&
     /Applications/CMake.app/Contents/bin/cmake-gui --install ||
         { echo "[ERROR] Cannot install cmake." 1>&2; popd; return 30; }
