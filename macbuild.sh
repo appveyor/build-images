@@ -44,10 +44,20 @@ function build_vm() {
         macos.json
 
     if [[ "${PACKER_BUILDER}" = "parallels-pvm" ]]; then
+        VM_NAME="packer-${MACOS_VER}-${DATEMARK}"
         [ -d "${OUT_DIR}" ] && {
-            mv -fv $OUT_DIR/packer-${MACOS_VER}-*.pvm "$HOME/Parallels/" &&
-            prlctl register $HOME/Parallels/packer-${MACOS_VER}-*.pvm ||
+            # the exact name: earlier images of the same version are in ~/Parallels too
+            mv -fv "${OUT_DIR}/${VM_NAME}.pvm" "$HOME/Parallels/" &&
+            prlctl register "$HOME/Parallels/${VM_NAME}.pvm" ||
                 { echo "failed to copy PVM. Aborting"; exit 1; }
+            # Packer clones every disk of the template. An extra one, such as the macOS installer image a
+            # template made from an IPSW keeps, is a file outside the VM: other hosts get no copy of it, and
+            # every build VM there shows PRL_ERR_DISK_INVALID_PATH. Detach it now, while the image has no
+            # snapshots: once it has one, Parallels refuses. --detach-only leaves the file alone.
+            for d in $(prlctl list -i "${VM_NAME}" | awk '/^ *hdd[1-9] /{print $1}'); do
+                prlctl set "${VM_NAME}" --device-del "${d}" --detach-only ||
+                    { echo "cannot detach ${d} from ${VM_NAME}. Aborting"; exit 1; }
+            done
         }
     fi
 }
