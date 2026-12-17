@@ -10,6 +10,11 @@ OSX_MINOR_VER=$(sw_vers -productVersion | awk -F "." '{print $2}')
 PlistBuddy="/usr/libexec/PlistBuddy"
 BREW_CMD=$(command -v brew)
 
+# macOS major version; also usable inside functions run via 'su -l ... $(declare -f ...)'
+function macos_major() {
+    sw_vers -productVersion | cut -d. -f1
+}
+
 function init_logging() {
     if [[ -z "${LOG_FILE-}" ]]; then
         SCRIPT_NAME=$(basename "${BASH_SOURCE[0]}")
@@ -174,10 +179,43 @@ function install_curl() {
     fi
 }
 
+# Homebrew builds git from source on Intel and downloads it only from mirrors.edge.kernel.org.
+# When that mirror fails (Dec 15 2026: its whole git folder was 404), put the same files from
+# cdn.kernel.org into Homebrew's download cache under the names brew looks for
+# (downloads/<sha256 of the URL>--<file name>). brew still checks each file against the formula's sha256.
+function prefetch_git_sources() {
+    check_user || { echo "[ERROR] User '${USER_NAME-}' not found." 1>&2; return 10; }
+    local VER CACHE F URL DEST
+    VER=$(su -l "${USER_NAME}" -c "$BREW_CMD info --json=v2 git" |
+        /usr/bin/python3 -I -c 'import json, sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])')
+    [[ "${VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+        { echo "[ERROR] Cannot get the git version from Homebrew." 1>&2; return 10; }
+    CACHE=$(su -l "${USER_NAME}" -c "$BREW_CMD --cache")
+    [ -n "${CACHE}" ] && su -l "${USER_NAME}" -c "mkdir -p '${CACHE}/downloads'" ||
+        { echo "[ERROR] Cannot find the Homebrew cache folder." 1>&2; return 10; }
+    for F in "git-${VER}.tar.xz" "git-htmldocs-${VER}.tar.xz" "git-manpages-${VER}.tar.xz"; do
+        URL="https://mirrors.edge.kernel.org/pub/software/scm/git/${F}"
+        DEST="${CACHE}/downloads/$(printf '%s' "${URL}" | shasum -a 256 | cut -c1-64)--${F}"
+        echo "[INFO] Fetching ${F} from cdn.kernel.org into the Homebrew cache."
+        su -l "${USER_NAME}" -c "curl -fsSL --retry 3 -o '${DEST}.tmp' 'https://cdn.kernel.org/pub/software/scm/git/${F}' && mv -f '${DEST}.tmp' '${DEST}'" ||
+            { echo "[ERROR] Cannot download ${F} from cdn.kernel.org." 1>&2; return 10; }
+    done
+}
+
 function install_vcs() {
     echo "[INFO] Running install_vcs..."
 
-    brew_install mercurial subversion git git-lfs
+    if [ "$(macos_major)" -ge 15 ]; then
+        # Homebrew has no Intel bottles any more: its git-lfs builds LLVM, Rust, Ruby and Go from source (hours)
+        brew_install mercurial subversion || return $?
+        if ! brew_install git; then
+            echo "[WARNING] Homebrew cannot install git; retrying with its sources from cdn.kernel.org." 1>&2
+            prefetch_git_sources && brew_install git || return $?
+        fi
+        install_git_lfs || return $?
+    else
+        brew_install mercurial subversion git git-lfs
+    fi
     if check_user; then
         su -l ${USER_NAME} -c "
             USER_NAME=${USER_NAME}
@@ -187,6 +225,39 @@ function install_vcs() {
     else
         echo "[WARNING] User '${USER_NAME-}' not found. Skipping configure_svn"
     fi
+}
+
+function install_git_lfs() {
+    echo "[INFO] Running install_git_lfs..."
+    # official release: notarized by GitHub, checked against the release's sha256sums
+    local GITHUB_TEAM_ID="VEKTX9H2N7"
+    local TAG VER ZIP DIR
+    TAG=$(curl -fsSL https://api.github.com/repos/git-lfs/git-lfs/releases/latest | jq -r .tag_name) || return 1
+    [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "[ERROR] Unexpected git-lfs tag '$TAG'"; return 1; }
+    VER=${TAG#v}
+    ZIP="git-lfs-darwin-amd64-${TAG}.zip"
+    DIR=$(mktemp -d)
+    curl -fsSL -o "${DIR}/${ZIP}" "https://github.com/git-lfs/git-lfs/releases/download/${TAG}/${ZIP}" &&
+        curl -fsSL -o "${DIR}/sha256sums.asc" "https://github.com/git-lfs/git-lfs/releases/download/${TAG}/sha256sums.asc" ||
+        return 1
+    local EXPECTED ACTUAL
+    EXPECTED=$(awk -v f="*${ZIP}" '$2 == f || $2 == substr(f, 2) { print $1 }' "${DIR}/sha256sums.asc")
+    ACTUAL=$(shasum -a 256 "${DIR}/${ZIP}" | cut -d' ' -f1)
+    if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+        echo "[ERROR] ${ZIP}: sha256 '${ACTUAL}' does not match the release's '${EXPECTED}'"
+        return 1
+    fi
+    ditto -x -k "${DIR}/${ZIP}" "${DIR}/x" || return 1
+    local BIN="${DIR}/x/git-lfs-${VER}/git-lfs"
+    codesign --verify --strict "$BIN" &&
+        codesign -dv "$BIN" 2>&1 | grep -x "TeamIdentifier=${GITHUB_TEAM_ID}" >/dev/null ||
+        { echo "[ERROR] ${BIN} is not signed by GitHub (${GITHUB_TEAM_ID})"; return 1; }
+    install -m 755 "$BIN" /usr/local/bin/git-lfs &&
+        mkdir -p /usr/local/share/man/man1 /usr/local/share/man/man5 /usr/local/share/man/man7 &&
+        find "${DIR}/x/git-lfs-${VER}/man" -name '*.[157]' -exec sh -c 'for f; do cp "$f" "/usr/local/share/man/man${f##*.}/"; done' sh {} + ||
+        return 1
+    rm -rf "$DIR"
+    /usr/local/bin/git-lfs version
 }
 
 function configure_svn() {
@@ -209,9 +280,10 @@ password-stores =" > .subversion/config ||
 
 function install_gpg() {
     echo "[INFO] Running install_gpg..."
-    brew_install gnupg gnupg2
+    # gnupg2 was an alias of gnupg and is gone from Homebrew; keep a gpg2 link for scripts that call it
+    brew_install gnupg
     if command -v gpg; then
-        ln -s "$(command -v gpg)" "$(command -v gpg)2"
+        ln -sf "$(command -v gpg)" "$(command -v gpg)2"
     fi
 
     log_version gpg --version
@@ -219,8 +291,11 @@ function install_gpg() {
 
 function install_rvm() {
     echo "[INFO] Running install_rvm..."
-    brew install openssl@1.1
-    #brew install openssl@3
+    if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+        brew install openssl@3 libyaml
+    else
+        brew install openssl@1.1
+    fi
     which curl
     curl --version
     echo "gem: --no-document" >> $HOME/.gemrc
@@ -254,10 +329,25 @@ function install_rubies() {
     command -v rvm ||
         { echo "Cannot find rvm. Install rvm first!" 1>&2; return 10; }
     local v
+    local OPENSSL_DIR=/usr/local/opt/openssl@1.1
     declare RUBY_VERSIONS=( "ruby-2.7.8" "ruby-3.0.6" "ruby-3.1.4" "ruby-3.2.3" "ruby-3.3.0" )
+    declare OPTIONAL_RUBY_VERSIONS=()
+    # sequoia and later: latest patch of each supported Ruby, built against openssl@3
+    if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+        OPENSSL_DIR=/usr/local/opt/openssl@3
+        # stable (1.29.12, 2021) knows no Ruby past 3.0 and wants the disabled openssl@1.1
+        rvm get master
+        RUBY_VERSIONS=( "ruby-3.1" "ruby-3.2" "ruby-3.3" "ruby-3.4" )
+        OPTIONAL_RUBY_VERSIONS=( "ruby-4.0" )
+        DEFAULT_RUBY="ruby-3.4"
+    fi
     for v in "${RUBY_VERSIONS[@]}"; do
-        rvm install "${v}" --with-openssl-dir=/usr/local/opt/openssl@1.1 ||
+        rvm install "${v}" --with-openssl-dir="${OPENSSL_DIR}" ||
             { echo "[ERROR] Cannot install Ruby ${v} with RVM." 1>&2; return 10; }
+    done
+    for v in "${OPTIONAL_RUBY_VERSIONS[@]}"; do
+        rvm install "${v}" --with-openssl-dir="${OPENSSL_DIR}" ||
+            { echo "[WARNING] Cannot install Ruby ${v} with RVM." 1>&2; }
     done
     local index
 
@@ -351,6 +441,9 @@ function install_rbenv_and_rubies() {
 
 function install_gcc() {
     declare GCC_VERSIONS=( "gcc@10" "gcc@11" "gcc@12" )
+    if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+        GCC_VERSIONS=( "gcc" )  # each version compiles from source on Intel: about an hour apiece
+    fi
     brew_install "${GCC_VERSIONS[@]}"
 }
 
@@ -359,6 +452,10 @@ function install_cmake() {
     local VERSION
     if [[ -z "${1-}" || "${#1}" = "0" ]]; then
         VERSION=3.28.1
+        if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+            VERSION=$(curl -fsSL https://api.github.com/repos/Kitware/CMake/releases/latest | grep -m1 '"tag_name"' | sed -E 's/.*"v([^"]+)".*/\1/')
+            [ -n "${VERSION}" ] || { echo "[ERROR] Cannot find the latest CMake release." 1>&2; return 10; }
+        fi
     else
         VERSION=$1
     fi
@@ -373,6 +470,12 @@ function install_cmake() {
     cd -- "${DIR_NAME}" ||
         { echo "[ERROR] Cannot change directory to ${DIR_NAME}." 1>&2; popd; return 20; }
     [ -d "/Applications/CMake.app" ] && rm -rf "/Applications/CMake.app" || true
+    # Intel has no Homebrew bottles: formulae built from source pull in Homebrew's cmake, whose links in
+    # /usr/local/bin make 'cmake-gui --install' fail with "File exists". Keep it installed, unlinked.
+    if [[ "$(readlink /usr/local/bin/cmake 2>/dev/null)" == *"/Cellar/cmake/"* ]]; then
+        run_brew unlink cmake ||
+            { echo "[ERROR] Cannot unlink Homebrew's cmake." 1>&2; popd; return 30; }
+    fi
     cp -R CMake.app /Applications/ &&
     /Applications/CMake.app/Contents/bin/cmake-gui --install ||
         { echo "[ERROR] Cannot install cmake." 1>&2; popd; return 30; }
@@ -401,11 +504,26 @@ function install_pythons(){
     eval "$(pyenv init -)"
 
     declare PY_VERSIONS=( "2.7.18" "3.8.18" "3.9.18" "3.10.13" "3.11.7" "3.12.1" )
+    # sequoia and later: latest patch of each supported Python (2.7 is best effort)
+    if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+        PY_VERSIONS=()
+        local p full
+        for p in "3.9" "3.10" "3.11" "3.12" "3.13" "3.14"; do
+            full=$(pyenv latest -k "${p}") ||
+                { echo "[ERROR] pyenv knows no Python ${p}."; return 10; }
+            PY_VERSIONS+=( "${full}" )
+        done
+        if pyenv install 2.7.18; then
+            PY_VERSIONS=( "2.7.18" "${PY_VERSIONS[@]}" )
+        else
+            echo "[WARNING] Cannot install Python 2.7.18, skipping it."
+        fi
+    fi
     for i in "${PY_VERSIONS[@]}"; do
         VENV_PATH=${HOME}/venv${i%%[abrcf]*}
         VENV_MINOR_PATH=${HOME}/venv${i%.*}
 
-        pyenv install "${i}" ||
+        pyenv install --skip-existing "${i}" ||
             { echo "[ERROR] Cannot install Python ${i}."; return 10; }
 
         pyenv global "${i}"
@@ -474,6 +592,9 @@ function install_dotnets() {
         { echo "[ERROR] Cannot download install script '$SCRIPT_URL'." 1>&2; return 10; }
     chmod a+x ./dotnet-install.sh
     declare DOTNET_VERSIONS=( "3.1" "6.0" "7.0" "8.0" )
+    if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+        DOTNET_VERSIONS=( "6.0" "8.0" "9.0" "10.0" )
+    fi
     for v in "${DOTNET_VERSIONS[@]}"; do
         echo "[INFO] Installing .NET Core ${v}..."
         sudo ./dotnet-install.sh -channel "$v" --install-dir "$INSTALL_DIR"
@@ -528,7 +649,19 @@ function install_golangs() {
     command -v gvm && gvm version ||
         { echo "Cannot find or execute gvm. Install gvm first!" 1>&2; return 10; }
     declare GO_VERSIONS=( "go1.19.13" "go1.20.13" "go1.21.6" )
+    local GVM_FLAGS=()
+    # sequoia and later: the two supported Go releases, from binaries
+    if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+        GO_VERSIONS=( $(curl -fsSL 'https://go.dev/dl/?mode=json' | grep -oE '"version": *"go[0-9.]+"' | grep -oE 'go[0-9.]+' | sort -t. -k2,2n -k3,3n | uniq) )
+        [ "${#GO_VERSIONS[@]}" -gt 0 ] || { echo "[ERROR] Cannot list Go releases." 1>&2; return 10; }
+        GVM_FLAGS=( -B )
+    fi
     for v in "${GO_VERSIONS[@]}"; do
+        if [ "${#GVM_FLAGS[@]}" -gt 0 ]; then
+            gvm install "${v}" "${GVM_FLAGS[@]}" ||
+                { echo "[ERROR] Cannot install ${v} from binary." 1>&2; return 10; }
+            continue
+        fi
         # big sur
         if [ "$OSX_MAJOR_VER" -eq 10 ]; then
             # Catalina/Mojave - install from binaries
@@ -564,8 +697,12 @@ function install_nvm() {
         echo "This script must be run as '${USER_NAME}' user. Current user is '$(whoami)'" 1>&2
         return 1
     fi
-    #TODO have to figure out latest release version automatically
-    curl -fsSLo- https://raw.githubusercontent.com/creationix/nvm/v0.35.0/install.sh | bash
+    local NVM_VERSION=v0.35.0
+    if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+        NVM_VERSION=$(curl -fsSL https://api.github.com/repos/nvm-sh/nvm/releases/latest | grep -m1 '"tag_name"' | sed -E 's/.*"(v[^"]+)".*/\1/')
+        [ -n "${NVM_VERSION}" ] || { echo "[ERROR] Cannot find the latest nvm release." 1>&2; return 10; }
+    fi
+    curl -fsSLo- "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh" | bash
     #shellcheck disable=SC2016
     write_line "${HOME}/.profile" 'export NVM_DIR="$HOME/.nvm"'
     #shellcheck disable=SC2016
@@ -591,6 +728,10 @@ function install_nvm_nodejs() {
         { echo "Cannot find nvm. Install nvm first!" 1>&2; return 10; }
     local v
     declare NVM_VERSIONS=( "8" "10" "14" "18" "19" "20" "21" )
+    if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+        NVM_VERSIONS=( "18" "20" "22" "24" "node" )
+        [ -n "${1-}" ] || CURRENT_NODEJS=24
+    fi
     for v in "${NVM_VERSIONS[@]}"; do
         nvm install "${v}" ||
             { echo "[WARNING] Cannot install ${v}." 1>&2; }
@@ -629,6 +770,12 @@ function install_xcode() {
         XCODE_VERSIONS=( "13.4.1" "14.3" "15.2" )
     fi
 
+    # sequoia and later: Xcode 16.4 and 26.3, the last Xcode for macOS 15 (26.4 and later need macOS 26.2).
+    # The last one is selected.
+    if [ "$OSX_MAJOR_VER" -ge 15 ]; then
+        XCODE_VERSIONS=( "16.4" "26.3" )
+    fi
+
     # xcode-install
     if [ -n "${XCODES_USERNAME-}" ] && [ "${#XCODES_USERNAME}" -gt "0" ] &&
         [ -n "${XCODES_PASSWORD-}" ] && [ "${#XCODES_PASSWORD}" -gt "0" ] ; then
@@ -637,6 +784,26 @@ function install_xcode() {
             brew_install xcodesorg/made/xcodes
         else
             gem install xcode-install
+        fi
+
+        if [ "$OSX_MAJOR_VER" -ge 15 ]; then
+            # Apple ships Xcode 26 as a Universal and an Apple-silicon-only xip. `xcodes install` takes the
+            # first entry of a version in its cache, the Apple silicon one, whose xcodebuild fails on Intel
+            # with "Bad CPU type" (XcodesOrg/xcodes#456). Drop those entries so it downloads the Universal xip.
+            xcodes update >/dev/null || { echo "[ERROR] Cannot update the list of Xcodes." 1>&2; return 10; }
+            local XCODES_CACHE="${HOME}/Library/Application Support/com.robotsandpencils.xcodes/available-xcodes.json"
+            [ -s "$XCODES_CACHE" ] ||
+                XCODES_CACHE=$(find "${HOME}/Library/Application Support" -name available-xcodes.json -print -quit 2>/dev/null)
+            [ -s "$XCODES_CACHE" ] || { echo "[ERROR] Cannot find the xcodes cache." 1>&2; return 10; }
+            jq 'walk(if type == "array" then map(select((type == "object" and (tojson | test("Apple_silicon\\.xip"))) | not)) else . end)' \
+                "$XCODES_CACHE" > "${XCODES_CACHE}.tmp" && mv "${XCODES_CACHE}.tmp" "$XCODES_CACHE" ||
+                { echo "[ERROR] Cannot filter the xcodes cache." 1>&2; return 10; }
+            local V
+            for V in "${XCODE_VERSIONS[@]}"; do
+                if [[ "$V" == 26.* ]] && ! grep "Xcode_${V}_Universal.xip" "$XCODES_CACHE" >/dev/null; then
+                    echo "[ERROR] No Universal download of Xcode ${V} in the xcodes cache." 1>&2; return 10
+                fi
+            done
         fi
 
         for XCODE_VERSION in "${XCODE_VERSIONS[@]}"; do
@@ -652,7 +819,23 @@ function install_xcode() {
             xcodes select "${XCODE_VERSIONS[$last_index]}"
         fi
 
-        if [ "$OSX_MAJOR_VER" -ge 13 ]; then
+        if [ "$OSX_MAJOR_VER" -ge 15 ]; then
+            # Xcode 26 must be the Intel-capable (universal) build
+            local XCODE_APP
+            XCODE_APP=$(xcode-select -p | sed 's|/Contents/Developer$||')
+            lipo -archs "${XCODE_APP}/Contents/Developer/usr/bin/xcodebuild" | grep x86_64 >/dev/null ||
+                { echo "[ERROR] ${XCODE_APP} does not run on Intel." 1>&2; return 10; }
+            # runtimes matching the selected (latest) Xcode, then iOS 18 for Xcode 16.4
+            local PLATFORM
+            for PLATFORM in iOS watchOS tvOS; do
+                xcodebuild -downloadPlatform "${PLATFORM}" ||
+                    { echo "[ERROR] Cannot download the ${PLATFORM} platform." 1>&2; return 10; }
+            done
+            xcodes runtimes install 'iOS 18.5' ||
+                { echo "[ERROR] Cannot install the iOS 18.5 runtime." 1>&2; return 10; }
+            log_version xcodebuild -version
+            log_version xcrun simctl list runtimes
+        elif [ "$OSX_MAJOR_VER" -ge 13 ]; then
             xcodes runtimes install 'iOS 17.2'
             xcodes runtimes install 'watchOS 10.2'
             xcodes runtimes install 'tvOS 17.2'
@@ -746,7 +929,12 @@ function install_cocoapods() {
 }
 
 function install_mono() {
-    brew_cask_install mono-mdk
+    if [ "$OSX_MAJOR_VER" -ge 15 ]; then
+        brew_cask_install mono-mdk ||
+            { echo "[WARNING] Cannot install Mono (discontinued), skipping it." 1>&2; return 0; }
+    else
+        brew_cask_install mono-mdk
+    fi
     write_line "${HOME}/.profile" 'export MONO_HOME=/Library/Frameworks/Mono.framework/Home'
     write_line "${HOME}/.profile" 'export PATH=$MONO_HOME/bin:$PATH'
     export MONO_HOME=/Library/Frameworks/Mono.framework/Home
@@ -762,6 +950,20 @@ function install_openjdk() {
 
         # all versions
         declare JDK_VERSIONS=( "11" "17" "18" "19" "20" "21" )
+
+        # sequoia and later: LTS releases from the main Homebrew cask repo (homebrew/cask-versions is gone)
+        if [ "$OSX_MAJOR_VER" -ge 15 ]; then
+            local v
+            for v in 11 17 21 25; do
+                # the newest LTS may only exist as the unversioned 'temurin' cask
+                su -l ${USER_NAME} -c "$BREW_CMD install --cask temurin@${v}" ||
+                    { [ "${v}" = 25 ] && su -l ${USER_NAME} -c "$BREW_CMD install --cask temurin"; } ||
+                    { echo "[ERROR] Cannot install Temurin ${v} with Homebrew." 1>&2; return 20; }
+                write_line "${HOME}/.profile" "export JAVA_HOME_${v}_X64=$(/usr/libexec/java_home -v ${v})"
+            done
+            log_version /usr/libexec/java_home -V
+            return 0
+        fi
 
         # # big sur, monterey
         # if [ "$OSX_MAJOR_VER" -ge 11 ]; then
@@ -842,6 +1044,14 @@ function configure_updates() {
 function configure_sshd() {
     echo "[INFO] Running configure_sshd..."
     systemsetup -setremotelogin on
+    if [ "$OSX_MAJOR_VER" -ge 14 ]; then
+        # /etc/ssh/sshd_config includes sshd_config.d/* first and the first value wins,
+        # so a setting in sshd_config itself loses to Apple's 100-macos.conf
+        printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nDenyUsers root\n' > /etc/ssh/sshd_config.d/000-appveyor.conf
+        chmod 644 /etc/ssh/sshd_config.d/000-appveyor.conf
+        sshd -t || { echo "[ERROR] sshd configuration is invalid." 1>&2; return 10; }
+        log_version sshd -T
+    fi
     write_line /private/etc/ssh/sshd_config 'Protocol 2' '^Protocol '
     write_line /private/etc/ssh/sshd_config 'PasswordAuthentication no' '^PasswordAuthentication '
     write_line /private/etc/ssh/sshd_config 'ChallengeResponseAuthentication no' '^ChallengeResponseAuthentication '

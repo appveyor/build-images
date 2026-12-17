@@ -26,21 +26,38 @@ function build_vm() {
 
     [ -f "${PACKER_CONFIG}" ] || { echo "File '${PACKER_CONFIG}' does not exist. Aborting"; return; }
 
+    # the session is a secret: pass it in a private var file, never on the command line (anyone can read that with ps)
+    SESSION_VARS=$(mktemp -t packer-session) || return 1
+    trap 'rm -f "${SESSION_VARS}"' EXIT
+    chmod 600 "${SESSION_VARS}"
+    FASTLANE_SESSION="${FASTLANE_SESSION}" /usr/bin/python3 -c \
+        'import json, os, sys; json.dump({"fastlaneSession": os.environ["FASTLANE_SESSION"]}, open(sys.argv[1], "w"))' \
+        "${SESSION_VARS}" || { echo "Cannot write ${SESSION_VARS}. Aborting"; return 1; }
+
     export PACKER_LOG_PATH="${PACKER_LOGS}/${MACOS_VER}-${DATEMARK}.log"
-    PACKER_LOG=1 packer build --only=${PACKER_BUILDER} "-var-file=${PACKER_CONFIG}" \
+    PACKER_LOG=1 packer build --only=${PACKER_BUILDER} "-var-file=${PACKER_CONFIG}" "-var-file=${SESSION_VARS}" \
         -var "macos_version=${MACOS_VER}" \
         -var "datemark=${DATEMARK}" \
         -var "images_directory=${IMAGES_DIR}" \
         -var "output_directory=${OUT_DIR}" \
         -var "build_agent_mode=${BUILD_AGENT_MODE}" \
-        -var "fastlaneSession=${FASTLANE_SESSION}" \
         macos.json
 
     if [[ "${PACKER_BUILDER}" = "parallels-pvm" ]]; then
+        VM_NAME="packer-${MACOS_VER}-${DATEMARK}"
         [ -d "${OUT_DIR}" ] && {
-            mv -fv $OUT_DIR/packer-${MACOS_VER}-*.pvm "$HOME/Parallels/" &&
-            prlctl register $HOME/Parallels/packer-${MACOS_VER}-*.pvm ||
+            # the exact name: earlier images of the same version are in ~/Parallels too
+            mv -fv "${OUT_DIR}/${VM_NAME}.pvm" "$HOME/Parallels/" &&
+            prlctl register "$HOME/Parallels/${VM_NAME}.pvm" ||
                 { echo "failed to copy PVM. Aborting"; exit 1; }
+            # Packer clones every disk of the template. An extra one, such as the macOS installer image a
+            # template made from an IPSW keeps, is a file outside the VM: other hosts get no copy of it, and
+            # every build VM there shows PRL_ERR_DISK_INVALID_PATH. Detach it now, while the image has no
+            # snapshots: once it has one, Parallels refuses. --detach-only leaves the file alone.
+            for d in $(prlctl list -i "${VM_NAME}" | awk '/^ *hdd[1-9] /{print $1}'); do
+                prlctl set "${VM_NAME}" --device-del "${d}" --detach-only ||
+                    { echo "cannot detach ${d} from ${VM_NAME}. Aborting"; exit 1; }
+            done
         }
     fi
 }
