@@ -15,3 +15,9 @@ minimal-windows-server-custom.json
 scripts/Windows/custom-scripts/*.ps1
 scripts/Ubuntu/custom-scripts/*.sh
 minimal-ubuntu-custom.json
+
+# Common editor swap/backup files.
+*~
+*.bak
+*.swp
+*#*
