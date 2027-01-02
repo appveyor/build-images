@@ -31,10 +31,10 @@ function Check-ContinueRestartOrEnd() {
                 Install-WindowsUpdates
             } elseif ($script:Cycles -gt $global:MaxCycles) {
                 LogWrite "Exceeded Cycle Count - Stopping"
-                & "a:\enable-winrm.ps1"
+                & $script:WinRmPath
             } else {
                 LogWrite "Done Installing Windows Updates"
-                & "a:\enable-winrm.ps1"
+                & $script:WinRmPath
             }
         }
         1 {
@@ -126,7 +126,7 @@ function Install-WindowsUpdates() {
         LogWrite 'No updates available to install...'
         $global:MoreUpdates=0
         $global:RestartRequired=0
-        & "a:\enable-winrm.ps1"
+        & $script:WinRmPath
         break
     }
 
@@ -212,6 +212,7 @@ function Check-WindowsUpdates() {
 
 $script:ScriptName = $MyInvocation.MyCommand.ToString()
 $script:ScriptPath = $MyInvocation.MyCommand.Path
+$script:WinRmPath = Join-Path (Split-Path -Parent $script:ScriptPath) 'enable-winrm.ps1'
 $script:UpdateSession = New-Object -ComObject 'Microsoft.Update.Session'
 $script:UpdateSession.ClientApplicationID = 'Packer Windows Update Installer'
 $script:UpdateSearcher = $script:UpdateSession.CreateUpdateSearcher()
